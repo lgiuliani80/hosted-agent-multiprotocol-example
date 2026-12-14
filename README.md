@@ -1,48 +1,74 @@
-# Basic Hosted Agent (Responses Protocol)
+# Multiprotocol Hosted Agent (Activity + Responses)
 
-A minimal [Agent Framework](https://github.com/microsoft/agent-framework) agent hosted on Microsoft Foundry using the **Responses protocol**. This sample demonstrates basic request/response interaction and multi-turn conversations.
+A [Microsoft Agent Framework](https://github.com/microsoft/agent-framework) agent hosted on Microsoft Foundry that serves both the **Activity** and **Responses** protocols from the same application. Teams/Microsoft 365 messages and Responses API requests use the same agent and Foundry model deployment.
 
 ## How it works
 
-The agent uses `FoundryChatClient` from the Agent Framework and is served via `ResponsesHostServer`, which exposes a REST API compatible with the OpenAI Responses protocol. See [main.py](src/agent-framework-agent-basic-responses/main.py) for the implementation.
+The implementation in [main.py](src/agent-framework-agent-basic-responses/main.py) creates one `Agent` backed by `FoundryChatClient`. A `CombinedHost` inherits from both `ActivityAgentServerHost` and `ResponsesAgentServerHost`:
+
+| Protocol | Handler behavior |
+| --- | --- |
+| Activity | Handles `message` activities, runs the agent on the incoming text, and sends the reply with an `ACTIVITY: ` prefix. This replaces the previous echo handler. |
+| Responses | Reads input and conversation history from the response context, runs the agent, and emits response lifecycle and message events through `ResponseEventStream`. Exceptions are returned as failed-response events. |
+
+The Responses handler consumes model output as a stream but buffers the text before emitting the output message; it does not forward individual model tokens as they arrive. Conversation history is supplied by the hosting infrastructure (`store=False` on the agent). The Activity handler currently passes only the incoming message text and does not explicitly load conversation history.
+
+[azure.yaml](azure.yaml) declares **Activity 2.0.0** and **Responses 2.0.0**, a Python 3.13 runtime, and container resources of 0.5 CPU / 1 GiB memory. It is the deployment manifest; the obsolete `azure-old.yaml` has been removed.
+
+## Repository layout
+
+```text
+azure.yaml
+src\agent-framework-agent-basic-responses\
+    main.py
+    pyproject.toml
+    uv.lock
+    uv.toml
+    Dockerfile
+    .env.example
+    appPackage.zip
+    TEAMS_APP_SETUP.md
+```
+
+The Python dependencies include `agent-framework-foundry`, `agent-framework-foundry-hosting`, `azure.ai.agentserver.activity`, and `azure.ai.agentserver.responses`. The Dockerfile uses Python 3.13 and uv, installs dependencies from the lockfile, and exposes port 8088. Local `.azure` state and `*.log` files are ignored by Git.
 
 ## Option 1: Azure Developer CLI (`azd`)
 
 ### Prerequisites
 
-1. **Azure Developer CLI (`azd`)** — [Install azd](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd)
-2. Install the AI agent extension:
-   ```bash
-   azd ext install microsoft.foundry
-   ```
-3. Authenticate:
-   ```bash
-   azd auth login
-   ```
+1. **Azure Developer CLI (`azd`) 1.27.1 or later** — [Install azd](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd).
+2. The AI agent extension required by `azure.yaml`: **`azure.ai.agents` 1.0.0-beta.9 or later**, providing the `azd ai agent` commands.
+3. Access to a Foundry project and a deployed model.
 
-### Initialize the agent project
+### Clone and configure this repository
 
-No cloning required. Create a new folder and initialize from the manifest:
+Use this repository rather than initializing the upstream Responses-only sample:
 
-```bash
-mkdir my-basic-agent && cd my-basic-agent
-
-azd ai agent init -m https://github.com/microsoft-foundry/foundry-samples/blob/main/samples/python/hosted-agents/agent-framework/responses/01-basic/azure.yaml
+```powershell
+git clone https://github.com/lgiuliani80/hosted-agent-multiprotocol-example.git
+Set-Location hosted-agent-multiprotocol-example
+azd auth login
 ```
 
-Follow the prompts to configure your Foundry project and model deployment. If you don't have an existing Foundry project, `azd ai agent init` will guide you through creating one.
+Before running or deploying, review `azure.yaml`: its `ai-project` service currently references an existing Foundry project endpoint and a `gpt-5.4-nano` deployment. Replace these settings with your own target project and deployment as needed.
+
+Set the model deployment name in your azd environment:
+
+```powershell
+azd env set AZURE_AI_MODEL_DEPLOYMENT_NAME "<your-model-deployment-name>"
+```
 
 ### Provision Azure resources (if needed)
 
-If you don't already have a Foundry project and model deployment:
+If provisioning is needed, first ensure the manifest targets the intended resources, then run:
 
-```bash
+```powershell
 azd provision
 ```
 
 ### Run the agent locally
 
-```bash
+```powershell
 azd ai agent run
 ```
 
@@ -52,15 +78,17 @@ The agent host will start on `http://localhost:8088`.
 
 In a separate terminal, from the project directory:
 
-```bash
+```powershell
 azd ai agent invoke --local "Hi"
 ```
+
+This exercises the Responses path. Teams uses the separate Activity handler described below.
 
 ### Deploy to Foundry
 
 Once tested locally, deploy to Microsoft Foundry:
 
-```bash
+```powershell
 azd deploy
 ```
 
@@ -68,49 +96,54 @@ For the full deployment guide, see [Deploy a hosted agent](https://learn.microso
 
 ### Invoke the deployed agent
 
-```bash
+```powershell
 azd ai agent invoke "Hi"
 ```
 
-## Option 2: VS Code (Foundry Toolkit)
+## Option 2: Run Python directly
 
 ### Prerequisites
 
-1. **VS Code** with the **[Foundry Toolkit](https://marketplace.visualstudio.com/items?itemName=ms-windows-ai-studio.windows-ai-studio)** extension installed.
-2. For debugging Python in VS Code, install the **[Python](https://marketplace.visualstudio.com/items?itemName=ms-python.python)** extension pack.
-3. **Python 3.13 or later** and [uv](https://docs.astral.sh/uv/getting-started/installation/) installed outside the project virtual environment.
+Install **Python 3.13 or later**, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli). The application authenticates through `DefaultAzureCredential`; your identity must have access to the target Foundry project and model.
 
-### Set up the Python virtual environment
+Run these commands from the repository root:
 
-- Create and synchronize the locked environment:
+```powershell
+Set-Location src\agent-framework-agent-basic-responses
+uv sync
+Copy-Item .env.example .env
+az login
+```
 
-  ```bash
-   uv sync --frozen
-  ```
-- Open the Command Palette (`Ctrl+Shift+P`), run **Python: Select Interpreter**, and select the `.venv` created by uv.
+Edit `.env` with your own values:
 
-### Run and debug the agent
+```dotenv
+FOUNDRY_PROJECT_ENDPOINT="https://<your-foundry-resource>.services.ai.azure.com/api/projects/<your-project>"
+AZURE_AI_MODEL_DEPLOYMENT_NAME="<your-model-deployment-name>"
+```
 
-Press **F5** to start the agent. The agent starts and the **Agent Inspector** opens automatically. Chat with the agent in the Inspector.
+`FOUNDRY_MODEL_NAME` is accepted as a fallback when `AZURE_AI_MODEL_DEPLOYMENT_NAME` is unset or empty. Startup fails if neither model variable is configured or if `FOUNDRY_PROJECT_ENDPOINT` is missing.
 
-### Or run manually, then open the Inspector
+The application loads `.env` automatically. Keep credentials out of this file and do not commit local environment files (`.env` is not currently ignored by the repository).
 
-1. Set the required environment variables and sign in to Azure with the Azure CLI (`az login`).
-2. Start the agent: `uv run --no-sync python main.py` (listens on `http://localhost:8088`).
-3. Command Palette (`Ctrl+Shift+P`) → **Foundry Toolkit: Open Agent Inspector**, then send a message to test.
+Start the host on `http://localhost:8088`:
 
-### Deploy to Foundry
+```powershell
+uv run --no-sync python main.py
+```
 
-1. Open the Command Palette (`Ctrl+Shift+P`) and run **Foundry Toolkit: Deploy Hosted Agent**. The extension opens a **Deploy Hosted Agent** wizard and reads `agent.yaml` to auto-populate settings.
-2. If prompted, complete **Foundry Project Setup** to select subscription and project.
-3. On the **Basics** tab, choose deployment method (**Code** or **Container**) and confirm the agent name.
-4. On **Review + Deploy**, confirm runtime details, pick **CPU and Memory** size, and click **Deploy**.
-5. After deployment, invoke the agent in the Agent Playground and stream live logs from the **Logs** tab.
+### Optional: VS Code Agent Inspector
+
+With [Foundry Toolkit](https://marketplace.visualstudio.com/items?itemName=ms-windows-ai-studio.windows-ai-studio) installed, start the host manually, then run **Foundry Toolkit: Open Agent Inspector** from the Command Palette. Select the service's `.venv` interpreter if working with the Python extension. This repository does not include a VS Code launch configuration or an `agent.yaml` file.
+
+## Connect to Microsoft Teams
+
+The Activity protocol enables the Teams/Microsoft 365 entry point. After configuring the Azure Bot/Teams channel for your deployment, upload the corresponding Teams app package to Teams and send a message; replies from this handler start with `ACTIVITY: `.
+
+See [TEAMS_APP_SETUP.md](src/agent-framework-agent-basic-responses/TEAMS_APP_SETUP.md) for sideloading instructions. That guide and the included [appPackage.zip](src/agent-framework-agent-basic-responses/appPackage.zip) refer to the existing deployment: use a package with the correct bot identity for your own deployment. Custom app uploads must be permitted by your organization's Teams policies.
 
 ## Next steps
 
 - [Quickstart: Create a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-hosted-agent) — end-to-end walkthrough using `azd`
 - [Tool catalog](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/tool-catalog) — browse available tools to extend your agent (Bing Search, Azure AI Search, file search, code interpreter, and more)
 - [Manage hosted agents](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/manage-hosted-agent) — monitor and manage deployed agents
-- [Add tools to your agent](../02-tools/) — sample with local tool functions
-- [Use Foundry Toolbox](../04-foundry-toolbox/) — sample with Azure Foundry Toolbox integration
