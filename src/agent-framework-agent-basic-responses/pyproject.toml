@@ -7,5 +7,6 @@ dependencies = [
     "agent-framework-foundry",
     "agent-framework-foundry-hosting>=1.0.0b260813",
     "debugpy",
-    "azure.ai.agentserver.activity"
+    "azure.ai.agentserver.activity",
+    "azure.ai.agentserver.responses"
 ]

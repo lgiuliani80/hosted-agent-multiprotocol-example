@@ -35,6 +35,8 @@ services:
         protocols:
             - protocol: activity
               version: 2.0.0
+            - protocol: responses
+              version: 2.0.0
         uses:
             - ai-project
     ai-project:
